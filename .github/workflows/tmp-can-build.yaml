@@ -1,0 +1,45 @@
+name: tmp can build
+on:
+  push:
+    branches: ['ci/can-gd32', 'ci/can-hc32', 'ci/can-hpm']
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.8'
+      - name: Pick board
+        run: |
+          case "$GITHUB_REF_NAME" in
+            ci/can-gd32) echo "BSP=gd32/arm/gd32450z-eval"; echo "OPTS=CONFIG_BSP_USING_CAN=y CONFIG_BSP_USING_CAN0=y" ;;
+            ci/can-hc32) echo "BSP=hc32/ev_hc32f448_lqfp80"; echo "OPTS=CONFIG_BSP_USING_MCAN=y CONFIG_BSP_USING_MCAN1=y" ;;
+            ci/can-hpm) echo "BSP=hpmicro/hpm5300evk"; echo "OPTS=CONFIG_BSP_USING_MCAN=y CONFIG_BSP_USING_MCAN0=y" ;;
+          esac >> "$GITHUB_ENV"
+      - name: Env and toolchain
+        run: |
+          bash tools/ci/setup_env.sh
+          pip install -r tools/requirements.txt
+          if [ "$GITHUB_REF_NAME" = ci/can-hpm ]; then
+            wget -q https://github.com/hpmicro/riscv-gnu-toolchain/releases/download/2022.05.15/riscv32-unknown-elf-newlib-multilib_2022.05.15_linux.tar.gz
+            sudo tar zxf riscv32-unknown-elf-newlib-multilib_2022.05.15_linux.tar.gz -C /opt
+            echo "RTT_EXEC_PATH=/opt/riscv32-unknown-elf-newlib-multilib/bin/" >> "$GITHUB_ENV"
+          else
+            wget -q https://github.com/RT-Thread/toolchains-ci/releases/download/v1.8/arm-gnu-toolchain-13.2.rel1-x86_64-arm-none-eabi.tar.xz
+            sudo tar -xf arm-gnu-toolchain-13.2.rel1-x86_64-arm-none-eabi.tar.xz -C /opt
+            echo "RTT_EXEC_PATH=/opt/arm-gnu-toolchain-13.2.Rel1-x86_64-arm-none-eabi/bin" >> "$GITHUB_ENV"
+          fi
+      - name: Build with CAN on and CAN FD off
+        run: |
+          source ~/.env/env.sh
+          export RTT_ROOT="$GITHUB_WORKSPACE" RTT_CC=gcc
+          cd "bsp/$BSP"
+          scons --pyconfig-silent
+          printf '%s\n' $OPTS >> .config
+          scons --pyconfig-silent
+          pkgs --update
+          grep '#define RT_USING_CAN' rtconfig.h
+          if grep RT_CAN_USING_CANFD rtconfig.h; then exit 1; fi
+          scons -j"$(nproc)" 2>&1 | tee build.log
+          grep -E 'drv_m?can' build.log
